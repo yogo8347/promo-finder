@@ -425,14 +425,25 @@ with tab_slate:
     c.metric("Clips considered", meta["candidates"])
     d.metric("Broken cuts", len(qa.get("validator_failures", {})))
 
-    hide_ctx = st.checkbox("Hide clips flagged 'needs context'", value=False)
+    o1, o2 = st.columns([2, 3])
+    order = o1.radio("Order", ["Best first", "By episode"], horizontal=True,
+                     help="Best first = the final ranking. By episode = story order (episode, then time in the "
+                          "episode). The # column always shows each promo's rank.")
+    hide_ctx = o2.checkbox("Hide clips flagged 'needs context'", value=False)
     show = [p for p in promos if not (hide_ctx and any("needs context" in f for f in p["flags"]))]
+    if order == "By episode":
+        show = sorted(show, key=lambda p: (p["segments"][0]["episode"], p["segments"][0]["start_s"], p["rank"]))
+    # numbers stay numbers, so clicking a column header sorts 6, 7, 10 (not "Ep 10" before "Ep 6" as text)
     st.dataframe(pd.DataFrame([{
-        "#": p["rank"], "Clip": segs(p), "Length": f"{p['total_duration_s']:.0f}s",
-        "Score": p["scores"]["final"], "Hook": p["hook"], "Cliffhanger": p["cliffhanger"],
-        "Why it works": p["why_it_works"]} for p in show]),
+        "#": p["rank"], "Episode": p["segments"][0]["episode"], "Clip": segs(p),
+        "Length": round(p["total_duration_s"]), "Score": p["scores"]["final"], "Hook": p["hook"],
+        "Cliffhanger": p["cliffhanger"], "Why it works": p["why_it_works"]} for p in show]),
         width="stretch", hide_index=True, height=360,
-        column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=1, format="%.2f")})
+        column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=1, format="%.2f"),
+                       "#": st.column_config.NumberColumn("#", help="Rank in the final list (1 = best)"),
+                       "Episode": st.column_config.NumberColumn(
+                           "Episode", help="Episode the clip starts in (a montage continues into later episodes)"),
+                       "Length": st.column_config.NumberColumn("Length", format="%d s")})
 
     st.markdown("#### Look at one promo")
     if show:
