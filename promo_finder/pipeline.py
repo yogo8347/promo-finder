@@ -92,6 +92,8 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
     t_start = time.time()
     res = RunResult()
     llm = LLM(cfg.provider, cfg.model, cache_dir=cfg.cache_dir)
+    if llm.enabled and cfg.time_limit:   # the limit covers every AI call, the pre-flight included
+        llm.deadline = time.time() + cfg.time_limit
     if llm.enabled:   # fail fast with a clear message instead of 100 identical errors
         try:
             llm.complete('Reply with JSON {"ok": true}', want_json=True)
@@ -99,8 +101,6 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
             res.log.append(f"LLM pre-flight failed, falling back to rules only: {e}")
             say(f"LLM unavailable ({str(e)[:120]}); continuing with rules only", 0.0)
             llm = LLM("none")
-    if llm.enabled and cfg.time_limit:
-        llm.deadline = time.time() + cfg.time_limit
 
     say("parsing scripts", 0.0)
     show = load_show(cfg.input_dir)
