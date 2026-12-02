@@ -37,7 +37,7 @@ On the hosted app, keys stay in your browser session only; nothing is saved on t
    **Test this model** makes one call to check it; **Show models my key can use** lists models without using quota.
    Choose `none` to run on rules only, with no key.
 2. **Sidebar → Speed:** *Quick* (about 5-10 min, for a live demo) or *Full* (about 35 min on a free key, best results).
-   Each has an AI time limit (Quick 6 min, Full 45 min; *Advanced* to change it): if the AI is slow or overloaded, the run
+   Each has an AI time limit (Quick 6 min, Full 45 min; change it with *Stop asking the AI after*): if the AI is slow or overloaded, the run
    stops asking it and finishes on time, and clips it hasn't judged keep their rule scores. The run keeps going while you click around.
 3. **1. Screenplays:** upload the `.txt` files or one `.zip`, or point at a folder. Optionally limit episodes (`1-5`).
 4. **2. Find promos:** press **Run**. Or open a saved run from `outputs/`.

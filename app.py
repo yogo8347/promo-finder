@@ -266,16 +266,18 @@ with st.sidebar:
     st.header("Speed")
     speed = st.radio("How thorough?", list(SPEED), disabled=provider == "none",
                      help="Quick is right for a live demo. Full is what produced the submitted results.")
-    with st.expander("Advanced"):
-        s = dict(SPEED[speed])
+    s = dict(SPEED[speed])
+    s["time_limit"] = 60 * st.slider("Stop asking the AI after (minutes)", 2, 60, s["time_limit"] // 60,
+                                     key=f"time_limit_{speed}", disabled=provider == "none",
+                                     help="If the AI is slow (busy servers, free-tier limits), the run stops asking it "
+                                          "at this point and finishes with what it has: clips it hasn't judged keep "
+                                          "their rule scores. A result is guaranteed on time.")
+    with st.expander("Advanced (optional tuning)"):
+        st.caption("Quick and Full already set these. Change them only to experiment.")
         s["judge_top"] = st.slider("Clips the model scores", 10, 120, s["judge_top"], 10)
         s["llm_propose"] = st.checkbox("Model also reads whole episodes", s["llm_propose"])
         s["tournament"] = st.slider("Head-to-head pool (0 = off)", 0, 40, s["tournament"], 4)
         s["rounds"] = st.slider("Head-to-head rounds", 1, 7, s["rounds"])
-        s["time_limit"] = 60 * st.slider("Time limit for the AI (minutes)", 2, 60, s["time_limit"] // 60,
-                                         help="If the AI is slow (busy servers, free-tier limits), the run stops asking it "
-                                              "at this point and finishes with what it has: clips it hasn't judged keep "
-                                              "their rule scores. A result is guaranteed on time.")
 
 # ------------------------------------------------------------------ main: input --------------
 st.markdown("""
