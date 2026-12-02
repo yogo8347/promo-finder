@@ -94,6 +94,8 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
     llm = LLM(cfg.provider, cfg.model, cache_dir=cfg.cache_dir)
     if llm.enabled and cfg.time_limit:   # the limit covers every AI call, the pre-flight included
         llm.deadline = time.time() + cfg.time_limit
+    if llm.enabled:
+        say(f"checking that the AI answers ({llm.model})…", 0.0)
     if llm.enabled:   # fail fast with a clear message instead of 100 identical errors
         try:
             llm.complete('Reply with JSON {"ok": true}', want_json=True)
@@ -142,6 +144,7 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
         to_judge = by_rules[:cfg.judge_top]
         to_judge += [p for p in cands if p not in to_judge and ("proposed by LLM" in p.notes or p.kind == "montage"
                                                                  or _source(p) != "ours")]
+        say(f"asking the AI to judge {len(to_judge)} clips ({llm.workers} at a time)…", 0.65)
         res.log += J.judge_many(llm, to_judge, eps, batch=cfg.judge_batch,
                                 progress=lambda d, n: say(f"LLM judged {d}/{n}", 0.65 + 0.3 * d / n))
         for p in to_judge:
@@ -175,6 +178,8 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
         if cfg.h2h_seed is not None:
             import random
             random.Random(cfg.h2h_seed).shuffle(pool)
+        say(f"head-to-head: the top {len(pool)} clips play {cfg.rounds * (len(pool) // 2) + cfg.recheck} "
+            f"A-or-B games…", 0.9)
         res.qa_tournament = T.run_tournament(
             llm, pool, rounds=cfg.rounds, recheck=cfg.recheck, label=rank.segment_str,
             progress=lambda d, n: say(f"head-to-head {d}/{n}", 0.9 + 0.06 * d / n))

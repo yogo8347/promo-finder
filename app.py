@@ -341,7 +341,8 @@ def _start_job(cfg: RunConfig, env: dict) -> dict:
            "summary": "", "t0": time.time()}
 
     def progress(msg: str, frac: float) -> None:
-        step = " ".join(msg.split(":")[0].split(" ")[0:2])
+        # one line per stage: "LLM judged 3/19" and "LLM judged 6/19" are the same stage
+        step = " ".join(w for w in msg.split(":")[0].split(" ")[0:2] if not any(c.isdigit() for c in w))
         if not job["steps"] or job["steps"][-1][0] != step:
             job["steps"].append((step, msg))
         job["msg"], job["frac"] = msg, min(1.0, frac)

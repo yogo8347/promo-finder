@@ -21,7 +21,7 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import requests
@@ -157,13 +157,25 @@ class LLM:
     def complete_json(self, prompt: str, system: str = "") -> dict | list:
         return parse_json(self.complete(prompt, system, want_json=True))
 
-    def map(self, fn, items: list) -> list:
-        """fn(item) for every item, `workers` at a time; results in input order."""
+    def map(self, fn, items: list, on_done=None) -> list:
+        """fn(item) for every item, `workers` at a time; results in input order.
+        on_done(result) is called as each one finishes (for live progress)."""
         items = list(items)
         if self.workers <= 1 or len(items) <= 1:
-            return [fn(x) for x in items]
+            out = []
+            for x in items:
+                out.append(fn(x))
+                if on_done:
+                    on_done(out[-1])
+            return out
+        out = [None] * len(items)
         with ThreadPoolExecutor(max_workers=min(self.workers, len(items))) as ex:
-            return list(ex.map(fn, items))
+            futs = {ex.submit(fn, x): k for k, x in enumerate(items)}
+            for f in as_completed(futs):
+                out[futs[f]] = f.result()
+                if on_done:
+                    on_done(out[futs[f]])
+        return out
 
     def _mark_limit(self) -> None:
         with self._lock:
@@ -179,7 +191,8 @@ class LLM:
     def _req_timeout(self) -> float:
         if self.deadline is None:
             return self.timeout
-        return max(5.0, min(self.timeout, self.deadline - time.time() + 5.0))
+        # a time-limited (live) run drops a stuck call after 40 s instead of holding everything up
+        return max(5.0, min(self.timeout, 40.0, self.deadline - time.time() + 5.0))
 
     def _count(self, tin: int, tout: int) -> None:
         with self._lock:
@@ -204,6 +217,8 @@ class LLM:
           429 per-minute / 5xx / net -> wait (server hint or exponential) and retry
           other 4xx                  -> fail now (it will never succeed)"""
         delay, overloaded = 4.0, 0
+        if self.deadline is not None:   # live run: give up on one call fast; the step skips it and moves on
+            tries = min(tries, 3)
         for attempt in range(tries):
             try:
                 if self.provider == "gemini":

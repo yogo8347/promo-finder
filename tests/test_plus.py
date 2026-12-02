@@ -150,3 +150,6 @@ def test_parallel_map_keeps_order(tmp_path):
     llm = LLM("none", cache_dir=tmp_path)
     llm.workers = 4
     assert llm.map(lambda x: x * x, list(range(20))) == [x * x for x in range(20)]
+    seen = []
+    assert llm.map(lambda x: -x, [3, 1, 2], on_done=seen.append) == [-3, -1, -2]
+    assert sorted(seen) == [-3, -2, -1]    # every finished item reported, in finishing order

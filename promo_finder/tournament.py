@@ -118,11 +118,15 @@ def run_tournament(llm: LLM, pool: list[Promo], rounds: int = 5, recheck: int = 
             as_a[a] += 1
             played.add(frozenset((a, b)))
             pairs.append((a, b))
-        answers = llm.map(lambda ab: _ask(llm, texts[ab[0]], texts[ab[1]]), pairs)
+        tick = {"n": done}
+
+        def _tick(_):
+            tick["n"] += 1
+            if progress:
+                progress(tick["n"], total)
+        answers = llm.map(lambda ab: _ask(llm, texts[ab[0]], texts[ab[1]]), pairs, on_done=_tick)
         for (a, b), r in zip(pairs, answers):
             done += 1
-            if progress:
-                progress(done, total)
             if r is None:
                 failed += 1
                 continue
@@ -140,11 +144,15 @@ def run_tournament(llm: LLM, pool: list[Promo], rounds: int = 5, recheck: int = 
     rng = random.Random(seed)
     sample = rng.sample(history, min(recheck, len(history)))
     agree = checked = 0
-    answers = llm.map(lambda h: _ask(llm, texts[h["b"]], texts[h["a"]]), sample)
+    tick = {"n": done}
+
+    def _tick2(_):
+        tick["n"] += 1
+        if progress:
+            progress(tick["n"], total)
+    answers = llm.map(lambda h: _ask(llm, texts[h["b"]], texts[h["a"]]), sample, on_done=_tick2)
     for h, r in zip(sample, answers):
         done += 1
-        if progress:
-            progress(done, total)
         if r is None:
             continue
         checked += 1
