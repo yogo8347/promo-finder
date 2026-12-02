@@ -19,7 +19,9 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
@@ -89,7 +91,12 @@ class LLM:
         self.min_interval = default_gap if min_interval is None else min_interval
         self.temperature = temperature
         self.timeout = timeout
-        self._last = 0.0
+        self._next_slot = 0.0           # earliest start time for the next request (shared by threads)
+        self._lock = threading.Lock()
+        self.deadline: float | None = None   # epoch seconds; after it, no new requests (cached answers still served)
+        self.time_limit_hit = False
+        # parallel requests: free tiers answer slowly (8-50 s/call) but allow ~30 calls/min
+        self.workers = int(os.environ.get("PROMO_WORKERS", "4" if self.provider != "ollama" else "1"))
         # if the free tier's daily cap is hit, continue on a cheaper model with its own quota
         # (Gemini free tier, Nov 2026: Gemini Flash models allow only ~20 requests/day each;
         #  Gemma models on the same key allow far more, so Gemma is the free default)
@@ -128,21 +135,56 @@ class LLM:
         key = hashlib.sha256(json.dumps([self.provider, self.model, system, prompt]).encode()).hexdigest()[:24]
         f = self.cache / f"{key}.json"
         if f.exists():
-            self.cache_hits += 1
+            with self._lock:
+                self.cache_hits += 1
             return json.loads(f.read_text(encoding="utf-8"))["text"]
-        wait = self.min_interval - (time.time() - self._last)
-        if wait > 0:
-            time.sleep(wait)
+        self._check_deadline()
+        with self._lock:   # space request starts by min_interval, across threads
+            start = max(time.time(), self._next_slot)
+            self._next_slot = start + self.min_interval
+        if start > time.time():
+            time.sleep(start - time.time())
+        self._check_deadline()
         t0 = time.time()
         text = self._with_retries(prompt, system, want_json)
-        self._last = time.time()
-        self.calls += 1
-        _log(f"[llm] call {self.calls} on {self.model}: {self._last - t0:.1f}s")
+        with self._lock:
+            self.calls += 1
+            n = self.calls
+        _log(f"[llm] call {n} on {self.model}: {time.time() - t0:.1f}s")
         f.write_text(json.dumps({"provider": self.provider, "model": self.model, "text": text}), encoding="utf-8")
         return text
 
     def complete_json(self, prompt: str, system: str = "") -> dict | list:
         return parse_json(self.complete(prompt, system, want_json=True))
+
+    def map(self, fn, items: list) -> list:
+        """fn(item) for every item, `workers` at a time; results in input order."""
+        items = list(items)
+        if self.workers <= 1 or len(items) <= 1:
+            return [fn(x) for x in items]
+        with ThreadPoolExecutor(max_workers=min(self.workers, len(items))) as ex:
+            return list(ex.map(fn, items))
+
+    def _mark_limit(self) -> None:
+        with self._lock:
+            if not self.time_limit_hit:
+                self.time_limit_hit = True
+                self.events.append("time limit reached: clips not yet judged keep their rule scores")
+
+    def _check_deadline(self) -> None:
+        if self.deadline is not None and time.time() >= self.deadline:
+            self._mark_limit()
+            raise LLMError("time limit reached")
+
+    def _req_timeout(self) -> float:
+        if self.deadline is None:
+            return self.timeout
+        return max(5.0, min(self.timeout, self.deadline - time.time() + 5.0))
+
+    def _count(self, tin: int, tout: int) -> None:
+        with self._lock:
+            self.tokens_in += tin
+            self.tokens_out += tout
 
     # ---------------------------------------------------------------- backends --------
     def _switch(self, why: str) -> bool:
@@ -192,6 +234,9 @@ class LLM:
                 m = re.search(r"retry in ([\d.]+)s|retryDelay['\"]?: ?['\"]?(\d+)", msg)
                 sleep = min(float(next(g for g in m.groups() if g)) + 1 if m else delay, 45.0)
                 _log(f"[llm] {self.model}: {code or type(e).__name__} -> retry {attempt + 1}/{tries - 1} in {sleep:.0f}s")
+                if self.deadline is not None and time.time() + sleep >= self.deadline:
+                    self._mark_limit()
+                    raise LLMError(f"time limit reached while waiting to retry ({code or type(e).__name__})")
                 time.sleep(sleep)
                 delay = min(delay * 2, 30.0)
         raise LLMError("unreachable")
@@ -212,13 +257,12 @@ class LLM:
             body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": level}
         if want_json:
             body["generationConfig"]["responseMimeType"] = "application/json"
-        r = requests.post(url, params={"key": key}, json=body, timeout=self.timeout)
+        r = requests.post(url, params={"key": key}, json=body, timeout=self._req_timeout())
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:500]}")
         data = r.json()
         um = data.get("usageMetadata", {})
-        self.tokens_in += um.get("promptTokenCount", 0)
-        self.tokens_out += um.get("candidatesTokenCount", 0)
+        self._count(um.get("promptTokenCount", 0), um.get("candidatesTokenCount", 0))
         try:
             parts = data["candidates"][0]["content"]["parts"]
             # thinking models (Gemma 4, Gemini 3.x) return their reasoning as parts marked
@@ -240,20 +284,19 @@ class LLM:
         body = {"model": self.model, "messages": msgs, "temperature": self.temperature}
         if want_json and self.provider in ("openai", "groq", "ollama"):
             body["response_format"] = {"type": "json_object"}
-        r = requests.post(base.rstrip("/") + "/chat/completions", headers=headers, json=body, timeout=self.timeout)
+        r = requests.post(base.rstrip("/") + "/chat/completions", headers=headers, json=body, timeout=self._req_timeout())
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:500]}")
         data = r.json()
         u = data.get("usage") or {}
-        self.tokens_in += u.get("prompt_tokens", 0)
-        self.tokens_out += u.get("completion_tokens", 0)
+        self._count(u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
         return data["choices"][0]["message"]["content"]
 
     def _anthropic(self, prompt, system) -> str:
         key = os.environ.get("ANTHROPIC_API_KEY")
         if not key:
             raise LLMError("set ANTHROPIC_API_KEY")
-        r = requests.post("https://api.anthropic.com/v1/messages", timeout=self.timeout,
+        r = requests.post("https://api.anthropic.com/v1/messages", timeout=self._req_timeout(),
                           headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
                           json={"model": self.model, "max_tokens": 1500, "system": system, "temperature": self.temperature,
                                 "messages": [{"role": "user", "content": prompt}]})
@@ -261,8 +304,7 @@ class LLM:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:500]}")
         data = r.json()
         u = data.get("usage", {})
-        self.tokens_in += u.get("input_tokens", 0)
-        self.tokens_out += u.get("output_tokens", 0)
+        self._count(u.get("input_tokens", 0), u.get("output_tokens", 0))
         return "".join(c.get("text", "") for c in data["content"])
 
 

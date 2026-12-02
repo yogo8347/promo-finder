@@ -93,8 +93,9 @@ def _transcript(p: Promo) -> str:
 def verify(llm: LLM, promos: list[Promo], batch: int = 5) -> dict:
     """Fact-check hook/cliffhanger text of `promos` in place. Returns counts for the QA report."""
     counts = {"checked": 0, "hook_fixed": 0, "cut_fixed": 0, "fallback_to_script": 0, "failed_calls": 0}
-    for i in range(0, len(promos), batch):
-        group = promos[i:i + batch]
+    groups = [promos[i:i + batch] for i in range(0, len(promos), batch)]
+
+    def ask(group):
         blocks = []
         for k, p in enumerate(group, 1):
             h = p.llm.get("hook") or p.llm.get("proposal", {}).get("hook", "")
@@ -103,8 +104,12 @@ def verify(llm: LLM, promos: list[Promo], batch: int = 5) -> dict:
         try:
             r = llm.complete_json(VERIFY_PROMPT.format(clips="\n\n".join(blocks)), EDITOR_SYSTEM)
             rows = r.get("clips", r) if isinstance(r, dict) else r
-            by = {str(x.get("clip", "")).upper(): x for x in rows if isinstance(x, dict)}
+            return {str(x.get("clip", "")).upper(): x for x in rows if isinstance(x, dict)}
         except (LLMError, AttributeError, TypeError):
+            return None
+
+    for group, by in zip(groups, llm.map(ask, groups)):
+        if by is None:
             counts["failed_calls"] += 1
             by = {}
         for k, p in enumerate(group, 1):

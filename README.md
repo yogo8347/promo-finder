@@ -37,6 +37,8 @@ On the hosted app, keys stay in your browser session only; nothing is saved on t
    **Test this model** makes one call to check it; **Show models my key can use** lists models without using quota.
    Choose `none` to run on rules only, with no key.
 2. **Sidebar → Speed:** *Quick* (about 5-10 min, for a live demo) or *Full* (about 35 min on a free key, best results).
+   Each has an AI time limit (Quick 6 min, Full 45 min; *Advanced* to change it): if the AI is slow or overloaded, the run
+   stops asking it and finishes on time, and clips it hasn't judged keep their rule scores. The run keeps going while you click around.
 3. **1. Screenplays:** upload the `.txt` files or one `.zip`, or point at a folder. Optionally limit episodes (`1-5`).
 4. **2. Find promos:** press **Run**. Or open a saved run from `outputs/`.
 5. **3. Results:** the slate (with a line-by-line view of any promo), the posting plan, the quality checks, downloads.
@@ -44,7 +46,7 @@ On the hosted app, keys stay in your browser session only; nothing is saved on t
 ### The command line
 
 ```bash
-# rules only: free, about 30 s, no key, no internet
+# rules only: free, about 10 s, no key, no internet
 python -m promo_finder --input data/input --provider none
 
 # full run with the LLM (key in .env as GEMINI_API_KEY=...)
@@ -112,7 +114,7 @@ Change one flag, one line in `.env`, or the sidebar in the app:
 **Free-tier reality (checked Nov 2026):** Gemini Flash models allow only about 20 free requests a day each, not enough
 for one show (a full run is about 200 calls, measured at 288k input / 53k output tokens). Gemma 4 on the same key has a much larger quota, so the free default is
 `gemma-4-26b-a4b-it` with thinking set to `minimal` (`PROMO_THINKING`). Responses are cached in `.cache/llm/`, so re-runs
-are free and identical. If the model is unknown (404), out of daily quota, or overloaded 4 times in a row, the tool moves
+are free and identical. Up to 4 calls run at once (`PROMO_WORKERS`), and `--time-limit` (minutes) caps the AI steps. If the model is unknown (404), out of daily quota, or overloaded 4 times in a row, the tool moves
 to a fallback model and records it in `llm_log.txt`.
 
 ## A new show
@@ -148,10 +150,10 @@ python eval/independent_picks.py --score outputs/<run>/promos.json
 python -m pytest -q
 ```
 
-23 tests on synthetic scripts: timestamp formats, every block parsed, cuts never inside a line, promos always
+25 tests on synthetic scripts: timestamp formats, every block parsed, cuts never inside a line, promos always
 20-60 s with the hook in the first 3 s, made-up line IDs rejected, broken model JSON survived, batch judging,
 the head-to-head (Bradley-Terry, Swiss pairing, a position-biased fake judge), imported slates, scene jumps,
-the fact-check (quotes not in the clip, fallback to the script line) and the no-repeated-ending posting rule.
+the fact-check (quotes not in the clip, fallback to the script line), the no-repeated-ending posting rule, the AI time limit and parallel calls.
 
 ## Confidentiality
 

@@ -112,9 +112,13 @@ def judge_many(llm: LLM, promos: list[Promo], eps: dict[int, Episode], batch: in
                progress=None) -> list[str]:
     """Judge clips in batches (5x fewer calls: matters on free tiers). A batch whose answer
     can't be matched clip-by-clip is retried one clip at a time, so nothing is mis-assigned."""
+    import threading
     log: list[str] = []
-    done = 0
-    for group in _spread_batches(promos, batch):
+    state = {"done": 0}
+    lock = threading.Lock()
+
+    def one(group) -> list[str]:
+        out: list[str] = []
         texts, idmaps = [], []
         for k, p in enumerate(group, 1):
             t, ids = _clip_text(p)
@@ -133,15 +137,25 @@ def judge_many(llm: LLM, promos: list[Promo], eps: dict[int, Episode], batch: in
                     _apply_verdict(p, x, idmaps[k - 1], eps)
                 ok = True
             else:
-                log.append(f"batch of {len(group)} returned {len(items) if isinstance(items, list) else 'no'} verdicts; judging one by one")
+                out.append(f"batch of {len(group)} returned {len(items) if isinstance(items, list) else 'no'} verdicts; judging one by one")
         except LLMError as e:
-            log.append(f"batch judge failed ({str(e)[:120]}); judging one by one")
+            if "time limit" in str(e):
+                for p in group:
+                    p.llm = {**p.llm, "error": "time limit reached"}
+                ok = True
+            else:
+                out.append(f"batch judge failed ({str(e)[:120]}); judging one by one")
         if not ok:
             for p in group:
                 judge(llm, p, eps)
-        done += len(group)
-        if progress:
-            progress(done, len(promos))
+        with lock:
+            state["done"] += len(group)
+            if progress:
+                progress(state["done"], len(promos))
+        return out
+
+    for lines in llm.map(one, _spread_batches(promos, batch)):
+        log += lines
     return log
 
 

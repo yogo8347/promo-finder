@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 from .parser import Beat
 
 # ---- emotion tags written by the screenwriter -------------------------------------------
@@ -92,23 +93,41 @@ def tag_heat(b: Beat) -> float:
 
 
 def shock(text: str) -> tuple[float, list[str]]:
+    v, w = _shock(text)
+    return v, list(w)
+
+
+@lru_cache(maxsize=None)
+def _shock(text: str) -> tuple[float, tuple[str, ...]]:
     hits = [(w, v) for w, v in SHOCK_WORDS.items() if SHOCK_RE[w].search(text)]
     if not hits:
-        return 0.0, []
+        return 0.0, ()
     vals = sorted((v for _, v in hits), reverse=True)
-    return min(1.0, vals[0] + 0.25 * sum(vals[1:3])), [w for w, _ in hits]
+    return min(1.0, vals[0] + 0.25 * sum(vals[1:3])), tuple(w for w, _ in hits)
 
 
 def physical(text: str) -> tuple[float, list[str]]:
+    v, w = _physical(text)
+    return v, list(w)
+
+
+@lru_cache(maxsize=None)
+def _physical(text: str) -> tuple[float, tuple[str, ...]]:
     hits = [(w, v) for w, v in PHYSICAL.items() if PHYSICAL_RE[w].search(text)]
     if not hits:
-        return 0.0, []
+        return 0.0, ()
     vals = sorted((v for _, v in hits), reverse=True)
-    return min(1.0, vals[0] + 0.2 * sum(vals[1:2])), [w for w, _ in hits]
+    return min(1.0, vals[0] + 0.2 * sum(vals[1:2])), tuple(w for w, _ in hits)
 
 
 def beat_intensity(b: Beat) -> float:
-    """0..1: how much this single beat grabs attention."""
+    """0..1: how much this single beat grabs attention. Memoised: the same line is scored many times."""
+    return _intensity(b.kind, b.text, tuple(b.tags))
+
+
+@lru_cache(maxsize=None)
+def _intensity(kind: str, text: str, tags: tuple[str, ...]) -> float:
+    b = Beat(idx=0, episode=0, kind=kind, start=0.0, end=0.0, text=text, tags=list(tags))
     if b.kind == "dialogue":
         s, _ = shock(b.text)
         punct = 0.15 if "!" in b.text else 0.0

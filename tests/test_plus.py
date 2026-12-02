@@ -128,3 +128,25 @@ def test_posting_plan_never_repeats_an_ending(show_dir):
     assert len(ends) == len(set(ends)) or len(plan) < 3 or plan[-1][0] is not None
     first_two = [q for q, _ in plan[:2]]
     assert not (twin in first_two and b in first_two)
+
+
+def test_time_limit_stops_new_calls_but_serves_cache(tmp_path):
+    import time as _t
+    import pytest
+    from promo_finder.llm import LLMError
+    llm = LLM("gemini", "any-model", cache_dir=tmp_path, min_interval=0)
+    # a cached answer from earlier
+    import hashlib
+    key = hashlib.sha256(json.dumps(["gemini", "any-model", "", "cached?"]).encode()).hexdigest()[:24]
+    (tmp_path / f"{key}.json").write_text(json.dumps({"text": '{"ok": true}'}), encoding="utf-8")
+    llm.deadline = _t.time() - 1
+    assert llm.complete_json("cached?") == {"ok": True}         # cache still answers
+    with pytest.raises(LLMError, match="time limit"):
+        llm.complete("new question")                           # no network call after the limit
+    assert llm.time_limit_hit and any("time limit" in e for e in llm.events)
+
+
+def test_parallel_map_keeps_order(tmp_path):
+    llm = LLM("none", cache_dir=tmp_path)
+    llm.workers = 4
+    assert llm.map(lambda x: x * x, list(range(20))) == [x * x for x in range(20)]

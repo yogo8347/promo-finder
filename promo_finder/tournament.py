@@ -112,17 +112,20 @@ def run_tournament(llm: LLM, pool: list[Promo], rounds: int = 5, recheck: int = 
     total = rounds * (n // 2) + recheck
     done = 0
     for rnd in range(rounds):
+        pairs = []
         for i, j in swiss_pairs(order, played):
-            a, b = (i, j) if as_a[i] <= as_a[j] else (j, i)
-            r = _ask(llm, texts[a], texts[b])
+            a, b = (i, j) if as_a[i] <= as_a[j] else (j, i)   # alternate who is shown first
+            as_a[a] += 1
+            played.add(frozenset((a, b)))
+            pairs.append((a, b))
+        answers = llm.map(lambda ab: _ask(llm, texts[ab[0]], texts[ab[1]]), pairs)
+        for (a, b), r in zip(pairs, answers):
             done += 1
             if progress:
                 progress(done, total)
-            played.add(frozenset((a, b)))
             if r is None:
                 failed += 1
                 continue
-            as_a[a] += 1
             asked += 1
             win, lose = (a, b) if r["winner"] == "A" else (b, a)
             a_wins += r["winner"] == "A"
@@ -137,8 +140,8 @@ def run_tournament(llm: LLM, pool: list[Promo], rounds: int = 5, recheck: int = 
     rng = random.Random(seed)
     sample = rng.sample(history, min(recheck, len(history)))
     agree = checked = 0
-    for h in sample:
-        r = _ask(llm, texts[h["b"]], texts[h["a"]])
+    answers = llm.map(lambda h: _ask(llm, texts[h["b"]], texts[h["a"]]), sample)
+    for h, r in zip(sample, answers):
         done += 1
         if progress:
             progress(done, total)

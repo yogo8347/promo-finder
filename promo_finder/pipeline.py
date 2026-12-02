@@ -40,6 +40,7 @@ class RunConfig:
     episodes: str = ""            # optional filter, e.g. "1-5" or "1,3,7" (blank = all)
     verify_text: int = 30         # fact-check the AI's hook/cliffhanger text of the top N against the script (0 = off)
     h2h_seed: int | None = None   # shuffle the head-to-head's first-round pairings (stability tests)
+    time_limit: float = 0.0        # seconds for the AI steps (0 = none); when used up, unjudged clips keep rule scores
     cache_dir: str = ".cache/llm" # where model answers are cached (a temp dir per run on the public app)
 
 
@@ -98,6 +99,8 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
             res.log.append(f"LLM pre-flight failed, falling back to rules only: {e}")
             say(f"LLM unavailable ({str(e)[:120]}); continuing with rules only", 0.0)
             llm = LLM("none")
+    if llm.enabled and cfg.time_limit:
+        llm.deadline = time.time() + cfg.time_limit
 
     say("parsing scripts", 0.0)
     show = load_show(cfg.input_dir)
@@ -124,11 +127,11 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
         say(f"imported {len(ext)} clips from {path}", 0.44)
 
     if llm.enabled and cfg.llm_propose:
-        for i, e in enumerate(show):
-            props, log = J.propose(llm, e)
+        say(f"LLM reading {len(show)} episodes", 0.45)
+        for e, (props, log) in zip(show, llm.map(lambda e: J.propose(llm, e), show)):
             cands += props
             res.log += log
-            say(f"LLM read episode {e.number} ({len(props)} proposals)", 0.45 + 0.2 * (i + 1) / len(show))
+        say(f"LLM read {len(show)} episodes", 0.65)
 
     for p in cands:
         p.scores["final"] = rank.final_score(p)
@@ -206,6 +209,7 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
         "engine": llm.describe(), "provider": llm.provider, "model": llm.model,
         "episodes": len(show), "show_minutes": round(sum(e.duration for e in show) / 60, 1),
         "beats": sum(len(e.beats) for e in show), "candidates": len(cands), "after_dedupe": len(ranked),
+        "time_limit_hit": llm.time_limit_hit,
         "llm_calls": llm.calls, "llm_cache_hits": llm.cache_hits,
         "tokens_in": llm.tokens_in, "tokens_out": llm.tokens_out,
         "seconds": round(time.time() - t_start, 1), "config": cfg.__dict__,

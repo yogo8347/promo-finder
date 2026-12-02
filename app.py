@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -73,15 +74,15 @@ class session_env:
 ENV_KEYS = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "openrouter": "OPENROUTER_API_KEY",
             "openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY", "ollama": None, "none": None}
 PROVIDER_HELP = {
-    "none": "Rules only. Free, about 30 s, no key, no internet. Weaker ranking.",
+    "none": "Rules only. Free, about 10 s, no key, no internet. Weaker ranking.",
     "gemini": "Google AI Studio key (free). Default model: Gemma 4 26B.",
     "groq": "Groq key (free tier).", "openrouter": "OpenRouter key (has free models).",
     "openai": "OpenAI key, or ANY OpenAI-compatible API via the base URL below.",
     "anthropic": "Anthropic key.", "ollama": "A local Ollama model, no key.",
 }
 SPEED = {
-    "Quick (about 5-10 min)": dict(judge_top=30, llm_propose=False, tournament=16, rounds=3, recheck=6),
-    "Full (about 35 min, best)": dict(judge_top=60, llm_propose=True, tournament=28, rounds=5, recheck=10),
+    "Quick (about 5-10 min)": dict(judge_top=30, llm_propose=False, tournament=16, rounds=3, recheck=6, time_limit=6 * 60),
+    "Full (about 35 min, best)": dict(judge_top=60, llm_propose=True, tournament=28, rounds=5, recheck=10, time_limit=45 * 60),
 }
 
 st.markdown("""
@@ -149,8 +150,19 @@ def test_model(provider: str, model: str) -> tuple[bool, str]:
 
 
 def unpack_uploads(files) -> tuple[str | None, int]:
+    """Unpack once per set of uploaded files (Streamlit reruns the script on every click)."""
     if not files:
         return None, 0
+    sig = tuple((f.name, f.size, getattr(f, "file_id", "")) for f in files)
+    hit = st.session_state.get("_unpacked")
+    if hit and hit[0] == sig and Path(hit[1]).is_dir():
+        return hit[1], hit[2]
+    dirpath, n = _unpack(files)
+    st.session_state["_unpacked"] = (sig, dirpath, n)
+    return dirpath, n
+
+
+def _unpack(files) -> tuple[str, int]:
     tmp = Path(tempfile.mkdtemp(prefix="promo_in_"))
     n = 0
     for f in files:
@@ -163,6 +175,8 @@ def unpack_uploads(files) -> tuple[str | None, int]:
         else:
             (tmp / f.name).write_bytes(f.getvalue())
             n += 1
+    if n == 0:
+        st.error("No .txt screenplays found in what you uploaded.")
     return str(tmp), n
 
 
@@ -258,6 +272,10 @@ with st.sidebar:
         s["llm_propose"] = st.checkbox("Model also reads whole episodes", s["llm_propose"])
         s["tournament"] = st.slider("Head-to-head pool (0 = off)", 0, 40, s["tournament"], 4)
         s["rounds"] = st.slider("Head-to-head rounds", 1, 7, s["rounds"])
+        s["time_limit"] = 60 * st.slider("Time limit for the AI (minutes)", 2, 60, s["time_limit"] // 60,
+                                         help="If the AI is slow (busy servers, free-tier limits), the run stops asking it "
+                                              "at this point and finishes with what it has: clips it hasn't judged keep "
+                                              "their rule scores. A result is guaranteed on time.")
 
 # ------------------------------------------------------------------ main: input --------------
 st.markdown("""
@@ -296,7 +314,9 @@ ep_spec = st.text_input("Episodes (optional)", placeholder="e.g. 1-5, or 1,3,7. 
 
 st.subheader("2. Find promos")
 c1, c2 = st.columns([1, 3])
-go = c1.button("▶ Run", type="primary", disabled=not workdir, width="stretch")
+_job = st.session_state.get("job")
+running = bool(_job and not _job["done"])
+go = c1.button("⏳ Running…" if running else "▶ Run", type="primary", disabled=not workdir or running, width="stretch")
 c2.markdown(f"<div class='note'>Model: <b>{provider}{(' · ' + model) if model else ''}</b>"
             f"{'' if provider == 'none' else ' · ' + speed}</div>", unsafe_allow_html=True)
 
@@ -312,36 +332,69 @@ with (st.container() if PUBLIC else st.expander("…or open a saved run")):
     elif not PUBLIC:
         st.caption("No saved runs yet.")
 
-if go and workdir:
-    with st.status("Running…", expanded=True) as status:
-        bar = st.progress(0.0)
-        last = {"step": ""}
+def _start_job(cfg: RunConfig, env: dict) -> dict:
+    """Run the pipeline in a background thread. A Streamlit rerun (any click: a tab, the sidebar, a checkbox)
+    would otherwise abort a run that is still going; the thread keeps going whatever the visitor clicks."""
+    job = {"msg": "starting…", "frac": 0.0, "steps": [], "done": False, "error": None, "out": None,
+           "summary": "", "t0": time.time()}
 
-        def progress(msg: str, frac: float) -> None:
-            step = msg.split(":")[0].split(" ")[0:2]
-            step = " ".join(step)
-            if step != last["step"]:
-                st.write(f"• {msg}")
-                last["step"] = step
-            bar.progress(min(1.0, frac), text=msg)
+    def progress(msg: str, frac: float) -> None:
+        step = " ".join(msg.split(":")[0].split(" ")[0:2])
+        if not job["steps"] or job["steps"][-1][0] != step:
+            job["steps"].append((step, msg))
+        job["msg"], job["frac"] = msg, min(1.0, frac)
 
-        cfg = RunConfig(input_dir=workdir, provider=provider, model=model or None, episodes=ep_spec,
-                        run_name=f"app_{time.strftime('%Y%m%d_%H%M%S')}",
-                        out_dir=tempfile.mkdtemp(prefix="promo_out_") if PUBLIC else "outputs",
-                        cache_dir=tempfile.mkdtemp(prefix="promo_cache_") if PUBLIC else ".cache/llm",
-                        **({k: v for k, v in s.items()} if provider != "none" else {}))
+    def work() -> None:
         try:
-            with session_env({env_key: current, "OPENAI_BASE_URL": base_url}):
+            with session_env(env):
                 res = run(cfg, progress=progress)
-        except SystemExit as e:
-            status.update(label=str(e), state="error")
-            st.stop()
-        except Exception as e:
-            status.update(label=f"Run failed: {e}", state="error")
-            st.exception(e)
-            st.stop()
-        status.update(label=f"Done: {len(res.ranked)} promos · {res.meta['engine']}", state="complete", expanded=False)
-    st.session_state["run_dir"] = str(res.out_path)
+            job["out"] = str(res.out_path)
+            job["summary"] = f"{len(res.ranked)} promos · {res.meta['engine']}" + (
+                " · AI time limit reached, so unjudged clips use rule scores" if res.meta.get("time_limit_hit") else "")
+        except BaseException as e:  # SystemExit carries the user-facing message (e.g. no .txt files)
+            job["error"] = str(e) or type(e).__name__
+        finally:
+            job["done"] = True
+
+    threading.Thread(target=work, daemon=True, name="promo-run").start()
+    return job
+
+
+if go and workdir and not (st.session_state.get("job") and not st.session_state["job"]["done"]):
+    cfg = RunConfig(input_dir=workdir, provider=provider, model=model or None, episodes=ep_spec,
+                    run_name=f"app_{time.strftime('%Y%m%d_%H%M%S')}",
+                    out_dir=tempfile.mkdtemp(prefix="promo_out_") if PUBLIC else "outputs",
+                    cache_dir=tempfile.mkdtemp(prefix="promo_cache_") if PUBLIC else ".cache/llm",
+                    **({k: v for k, v in s.items()} if provider != "none" else {}))
+    st.session_state["job"] = _start_job(cfg, {env_key: current, "OPENAI_BASE_URL": base_url})
+
+
+@st.fragment(run_every=1.0)
+def _job_panel() -> None:
+    job = st.session_state.get("job")
+    if not job or job.get("shown"):
+        return
+    secs = time.time() - job["t0"]
+    if not job["done"]:
+        with st.status(f"Running… {secs:.0f}s  (you can click around; the run keeps going)", expanded=True):
+            for _, msg in job["steps"][-8:]:
+                st.write(f"• {msg}")
+            st.progress(job["frac"], text=job["msg"])
+        return
+    job["shown"] = True
+    if job["error"]:
+        st.session_state["job_error"] = job["error"]
+    else:
+        st.session_state["run_dir"] = job["out"]
+        st.session_state["job_note"] = f"Done in {secs:.0f}s: {job['summary']}"
+    st.rerun()
+
+
+_job_panel()
+if st.session_state.get("job_error"):
+    st.error(f"Run failed: {st.session_state.pop('job_error')}")
+if st.session_state.get("job_note"):
+    st.success(st.session_state.pop("job_note"))
 
 # ------------------------------------------------------------------ results -------------------
 run_dir = st.session_state.get("run_dir")

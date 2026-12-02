@@ -28,6 +28,7 @@ def main(argv=None) -> None:
     ap.add_argument("--recheck", type=int, default=10, help="games replayed with A/B swapped to measure the judge")
     ap.add_argument("--verify-text", type=int, default=30,
                     help="fact-check the AI's hook/cliffhanger text of the top N against the script (0 = off)")
+    ap.add_argument("--time-limit", type=float, default=0, help="minutes for the AI steps; when used up, unjudged clips keep rule scores (0 = none)")
     ap.add_argument("--h2h-seed", type=int, default=None, help="shuffle head-to-head first-round pairings (stability tests)")
     a = ap.parse_args(argv)
     try:
@@ -38,7 +39,7 @@ def main(argv=None) -> None:
                         judge_top=a.judge_top, judge_batch=a.judge_batch, llm_propose=not a.no_propose, per_episode=a.per_episode,
                         montages=a.montages, top_n=a.top, run_name=a.name,
                         merge=a.merge, tournament=a.tournament, rounds=a.rounds, recheck=a.recheck,
-                        verify_text=a.verify_text, h2h_seed=a.h2h_seed))
+                        verify_text=a.verify_text, h2h_seed=a.h2h_seed, time_limit=a.time_limit * 60))
     print()
     print(f"engine: {res.meta['engine']}   promos: {len(res.ranked)}   validator failures: {len(res.qa['validator_failures'])}")
     rec = (res.qa.get("recall") or {}).get("recall", {})
