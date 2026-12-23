@@ -105,7 +105,9 @@ def run(cfg: RunConfig, progress: Callable[[str, float], None] | None = None) ->
             llm = LLM("none")
 
     say("parsing scripts", 0.0)
-    show = load_show(cfg.input_dir)
+    warnings: list[str] = []
+    show = load_show(cfg.input_dir, warnings=warnings)
+    res.log += [f"input: {w}" for w in warnings]
     if cfg.episodes.strip():
         want = parse_episode_filter(cfg.episodes)
         show = [e for e in show if e.number in want]

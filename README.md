@@ -66,7 +66,7 @@ Every run writes a folder in `outputs/`:
 | `promos.public.json` | the same without transcripts (can still quote short lines: share privately) |
 | `qa_report.md` | validator results, recall vs reference picks, judge checks, flags to review |
 | `run_meta.json` | model, settings, LLM calls, tokens, runtime |
-| `llm_log.txt` | every model suggestion that code repaired or rejected, and why |
+| `llm_log.txt` | renumbered or skipped input files, and every model suggestion that code repaired or rejected, and why |
 
 ## How it works
 
@@ -123,7 +123,9 @@ Nothing about this show is hard-coded. Drop a new show's scripts in a folder and
 
 - `aliases.json` next to the scripts merges speaker names for one person, e.g. `{"THE MASKED MAN": "JACK"}`.
   "LADY X" is merged with "X" automatically, but only when "X" also speaks as a bare name.
-- Episode numbers come from the `EPISODE NUMBER:` header, or from the file name if it's missing.
+- Episode numbers come from the `EPISODE NUMBER:` header, or from the file name if it's missing (`S01E05`, `Season 1 Episode 5`
+  and `show2_ep05` all mean episode 5). If two files claim the same number, only the second one moves, to a number after the
+  last episode. Renumbered and skipped files are listed in `llm_log.txt`.
 - Timestamps may be `MM:SS.ss` or `H:MM:SS`. Block headers may be `**NAME (Tags):**` or plain `NAME (Tags):`.
 - `eval/reference_picks.json` (format: `eval/reference_picks.example.json`) is used only when its fingerprint matches
   the show; otherwise recall is skipped and says why.
@@ -150,7 +152,7 @@ python eval/independent_picks.py --score outputs/<run>/promos.json
 python -m pytest -q
 ```
 
-25 tests on synthetic scripts: timestamp formats, every block parsed, cuts never inside a line, promos always
+45 tests on synthetic scripts: timestamp formats, episode numbering and incomplete headers, every block parsed, cuts never inside a line, promos always
 20-60 s with the hook in the first 3 s, made-up line IDs rejected, broken model JSON survived, batch judging,
 the head-to-head (Bradley-Terry, Swiss pairing, a position-biased fake judge), imported slates, scene jumps,
 the fact-check (quotes not in the clip, fallback to the script line), the no-repeated-ending posting rule, the AI time limit and parallel calls.
