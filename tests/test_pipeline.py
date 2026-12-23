@@ -13,7 +13,7 @@ from promo_finder import candidates as C
 from promo_finder import judge as J
 from promo_finder import qa
 from promo_finder.llm import LLM, LLMError, parse_json
-from promo_finder.parser import fmt, load_show, parse_episode, to_seconds
+from promo_finder.parser import episode_number, fmt, load_show, parse_episode, to_seconds
 
 
 def block(head, t0, t1, text):
@@ -67,6 +67,61 @@ def test_missing_episode_header_uses_filename(tmp_path):
     txt = make_episode(9).replace("EPISODE NUMBER: Episode 9\n", "")
     (tmp_path / "ep_07_final.txt").write_text(txt, encoding="utf-8")
     assert load_show(tmp_path)[0].number == 7
+
+
+def _write(folder, name, n, header=None):
+    line = f"EPISODE NUMBER: Episode {n}\n"
+    txt = make_episode(n).replace(line, "" if header is None else f"EPISODE NUMBER: {header}\n")
+    (folder / name).write_text(txt, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text, want", [
+    ("S01E05", 5), ("s2.e11_final", 11), ("Season 1 Episode 9", 9), ("Season 1 - 05", 5), ("show2_ep04", 4),
+    ("2026-11-02 Ep 4", 4), ("Episode 5 of 60", 5), ("ep_07_final", 7), ("episode-010", 10), ("e1", 1),
+    ("07_final_v2", 7), ("scene2", 2), ("12", 12), ("pilot", 0),
+])
+def test_episode_number_formats(text, want):
+    assert episode_number(text) == want
+
+
+def test_season_style_names_and_headers_keep_the_episode_number(tmp_path):
+    _write(tmp_path, "S01E05.txt", 5)
+    _write(tmp_path, "S01E06.txt", 6)
+    _write(tmp_path, "x.txt", 7, header="Season 1, Episode 7")
+    assert {e.source: e.number for e in load_show(tmp_path)} == {"S01E05.txt": 5, "S01E06.txt": 6, "x.txt": 7}
+
+
+def test_duplicate_number_does_not_shift_the_other_episodes(tmp_path):
+    for name, n in (("a1.txt", 1), ("a1_v2.txt", 1), ("a2.txt", 2), ("a3.txt", 3)):
+        _write(tmp_path, name, n, header=f"Episode {n}")
+    warnings = []
+    show = load_show(tmp_path, warnings=warnings)
+    assert {e.source: e.number for e in show} == {"a1.txt": 1, "a2.txt": 2, "a3.txt": 3, "a1_v2.txt": 4}
+    assert all(b.episode == e.number for e in show for b in e.beats)
+    assert len(warnings) == 1 and "a1_v2.txt" in warnings[0]
+
+
+@pytest.mark.parametrize("old, new", [("SCENE 01\n", ""), ("Scene start: 00:00.00", "Scene start: TBD"),
+                                      ("Scene end: 01:00.00", "Scene end:")])
+def test_bad_scene_header_does_not_lose_the_episode(tmp_path, old, new):
+    good = make_episode(1)
+    assert old in good
+    (tmp_path / "ep1.txt").write_text(good.replace(old, new), encoding="utf-8")
+    show = load_show(tmp_path)
+    assert len(show) == 1 and len(show[0].beats) == good.count("Start: (")
+
+
+def test_input_warnings_reach_the_run_log(tmp_path):
+    from promo_finder.pipeline import RunConfig, run
+    src = tmp_path / "in"
+    src.mkdir()
+    _write(src, "a1.txt", 1, header="Episode 1")
+    _write(src, "a1_v2.txt", 1, header="Episode 1")
+    (src / "notes.txt").write_text("just some notes", encoding="utf-8")
+    res = run(RunConfig(input_dir=str(src), out_dir=str(tmp_path / "out"), provider="none",
+                        reference=str(tmp_path / "none.json")), progress=lambda m, f: None)
+    log = (res.out_path / "llm_log.txt").read_text(encoding="utf-8")
+    assert "a1_v2.txt" in log and "notes.txt" in log
 
 
 def test_honorifics_merge_only_when_safe(tmp_path):

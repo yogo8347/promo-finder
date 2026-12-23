@@ -25,6 +25,20 @@ def _head(m: re.Match) -> str:
 NON_SPEAKER = {"CAMERA", "ACTION", "SOUND FX", "SFX", "MUSIC", "TEXT", "SUPER", "TITLE"}
 
 
+# "S01E05", "Ep 5", "episode-005", "E5": a number that is labelled as the episode number
+EPISODE_NO_RE = re.compile(r"(?<![a-z])(?:s\d+[\s._-]*)?(?:episode|ep|e)[\s._#-]*(\d+)", re.I)
+SEASON_RE = re.compile(r"(?<![a-z])(?:season|series)[\s._#-]*\d+", re.I)
+
+
+def episode_number(text: str) -> int:
+    """Episode number in a header value or file name; 0 if there is none.
+
+    A labelled number wins, so 'S01E05', 'Season 1 Episode 5' and 'show2_ep05' are all 5.
+    Otherwise it is the first number that is not a season number."""
+    m = EPISODE_NO_RE.search(text) or re.search(r"(\d+)", SEASON_RE.sub(" ", text))
+    return int(m.group(1)) if m else 0
+
+
 def to_seconds(ts: str) -> float:
     """'01:39.10' -> 99.1 ; '1:02:03.5' -> 3723.5 (H:MM:SS also accepted)."""
     m = TIME_RE.search(ts)
@@ -139,6 +153,13 @@ def _parse_speaker(head: str) -> tuple[str, list[str], bool]:
     return normalise_speaker(name), tags, offscreen
 
 
+def _scene_time(line: str) -> float | None:
+    try:
+        return to_seconds(line.split(":", 1)[1])
+    except ValueError:      # e.g. "Scene start: TBD"
+        return None
+
+
 def parse_episode(path: str | Path) -> Episode:
     path = Path(path)
     lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -153,8 +174,7 @@ def parse_episode(path: str | Path) -> Episode:
         line = lines[i].strip()
         low = line.lower()
         if low.startswith("episode number:"):
-            m = re.search(r"\d+", line)
-            number = int(m.group()) if m else 0
+            number = episode_number(line.split(":", 1)[1])
         elif low.startswith("episode logline:"):
             logline = line.split(":", 1)[1].strip()
         elif low.startswith("continuity notes:"):
@@ -165,10 +185,12 @@ def parse_episode(path: str | Path) -> Episode:
         elif low.startswith("scene heading:"):
             pending_scene["heading"] = line.split(":", 1)[1].strip()
         elif low.startswith("scene start:"):
-            pending_scene["start"] = to_seconds(line.split(":", 1)[1])
+            pending_scene["start"] = _scene_time(line)
         elif low.startswith("scene end:"):
-            pending_scene["end"] = to_seconds(line.split(":", 1)[1])
-            scenes.append(Scene(**pending_scene))
+            pending_scene["end"] = _scene_time(line)
+            # scene times are only informative: an incomplete scene header must not lose the episode
+            if all(pending_scene.get(k) is not None for k in ("number", "heading", "start", "end")):
+                scenes.append(Scene(**pending_scene))
         else:
             m = BLOCK_HEAD_RE.match(line)
             if m and i + 1 < len(lines):
@@ -214,19 +236,26 @@ def parse_episode(path: str | Path) -> Episode:
     beats.sort(key=lambda b: (b.start, order[b.kind]))
     for n, b in enumerate(beats):
         b.idx = n
-    if number == 0:   # no "EPISODE NUMBER:" header: take the first number in the file name
-        m = re.search(r"(\d+)", path.stem)
-        number = int(m.group(1)) if m else 0
+    if number == 0:   # no "EPISODE NUMBER:" header: take it from the file name
+        number = episode_number(path.stem)
     for b in beats:
         b.episode = number
     return Episode(number, logline, continuity, scenes, beats, path.name)
 
 
-def load_show(folder: str | Path, aliases: dict[str, str] | None = None) -> list[Episode]:
+def load_show(folder: str | Path, aliases: dict[str, str] | None = None,
+              warnings: list[str] | None = None) -> list[Episode]:
     """All episode scripts in a folder (recursively), sorted by episode number.
 
     Optional `aliases.json` in the folder ({"THE MASKED MAN": "JACK"}) merges
-    speaker names that refer to the same person."""
+    speaker names that refer to the same person.
+
+    Skipped files and changed episode numbers are printed, and appended to `warnings` if given."""
+    def warn(msg: str) -> None:
+        print(f"warning: {msg}")
+        if warnings is not None:
+            warnings.append(msg)
+
     folder = Path(folder)
     al_file = folder / "aliases.json"
     if aliases is None and al_file.exists():
@@ -240,15 +269,22 @@ def load_show(folder: str | Path, aliases: dict[str, str] | None = None) -> list
         try:
             e = parse_episode(p)
         except Exception as ex:  # one broken file must not kill the whole show
-            print(f"warning: could not parse {p.name}: {ex}")
+            warn(f"could not parse {p.name}, skipped: {ex}")
             continue
         if e.beats:
             eps.append(e)
-    # renumber duplicates / zeros by file order so every episode has a unique number
-    seen = set()
-    for i, e in enumerate(sorted(eps, key=lambda e: (e.number or 10**6, e.source)), 1):
+        else:
+            warn(f"{p.name} has no timed blocks, skipped")
+    # Every episode needs a unique number. Only the file that clashes (or has no number) moves, to a
+    # number after the last one in the show: the others must keep the number the scripts give them.
+    seen: set[int] = set()
+    last = max((e.number for e in eps), default=0)
+    for e in sorted(eps, key=lambda e: (e.number or 10**6, e.source)):
         if e.number in seen or e.number == 0:
-            e.number = max(seen | {0}) + 1
+            last += 1
+            why = f"episode {e.number} is already taken" if e.number else "no episode number found"
+            warn(f"{e.source}: {why}, numbered {last} instead")
+            e.number = last
             for b in e.beats:
                 b.episode = e.number
         seen.add(e.number)
